@@ -121,13 +121,34 @@ static FAR char *gettextdomain(void)
 
 /* MO file format is documented here:
  * https://www.gnu.org/software/gettext/manual/gettext.html#MO-Files
+ *
+ * A catalogue is mapped where each process has a C library of its own
+ * (CONFIG_BUILD_KERNEL).  Elsewhere the cache of catalogues, g_mofile, is
+ * shared by every task, but a mapping belongs to the task group that made
+ * it and is undone when that group exits (a file system that cannot map
+ * in place, as littlefs, gets a copy in memory that is freed then): the
+ * next task to use the cache would read freed memory.  So there the
+ * catalogue is read whole into memory of the cache's own.
  */
+
+static void mounmap(FAR void *map, size_t size)
+{
+#ifdef CONFIG_BUILD_KERNEL
+  munmap(map, size);
+#else
+  lib_free(map);
+#endif
+}
 
 static FAR void *momap(FAR const char *path, FAR size_t *size)
 {
   FAR uint32_t *map = MAP_FAILED;
   struct stat st;
   int fd;
+#ifndef CONFIG_BUILD_KERNEL
+  size_t got;
+  ssize_t n;
+#endif
 
   fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0)
@@ -135,14 +156,42 @@ static FAR void *momap(FAR const char *path, FAR size_t *size)
       return map;
     }
 
-  if (fstat(fd, &st) >= 0)
+  /* At least the header, which molookup() reads unchecked */
+
+  if (fstat(fd, &st) >= 0 && st.st_size >= 28)
     {
       *size = st.st_size;
+#ifdef CONFIG_BUILD_KERNEL
       map = mmap(NULL, *size, PROT_READ, MAP_SHARED, fd, 0);
+#else
+      map = lib_malloc(*size);
+      if (map == NULL)
+        {
+          map = MAP_FAILED;
+        }
+      else
+        {
+          for (got = 0; got < *size; got += n)
+            {
+              n = read(fd, (FAR char *)map + got, *size - got);
+              if (n <= 0)
+                {
+                  break;
+                }
+            }
+
+          if (got < *size)
+            {
+              lib_free(map);
+              map = MAP_FAILED;
+            }
+        }
+#endif
+
       if (map != MAP_FAILED &&
           map[0] != MO_MAGIC && map[0] != __swap_uint32(MO_MAGIC))
         {
-          munmap(map, *size);
+          mounmap(map, *size);
           map = MAP_FAILED;
         }
     }
