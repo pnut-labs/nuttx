@@ -45,6 +45,7 @@
 
 #include <nuttx/arch.h>
 #include <nuttx/debug.h>
+#include <nuttx/kmalloc.h>
 #include <nuttx/kthread.h>
 #include <nuttx/lcd/lcd.h>
 #include <nuttx/lcd/uc8253.h>
@@ -170,8 +171,17 @@ struct uc8253_dev_s
   fb_coord_t x2;
   fb_coord_t y2;
 
-  uint8_t frame[UC8253_FBSIZE];          /* Being drawn */
-  uint8_t glass[UC8253_FBSIZE];          /* On the glass */
+  /* The two frames, 9600 bytes each, are one block from the user heap:
+   * on a board whose kernel heap is its internal RAM and whose user heap
+   * is external RAM, that keeps them out of the scarce internal RAM.  Only
+   * the CPU and the SPI driver read them; an SPI driver that sends by DMA
+   * must be able to reach that heap.  The glass frame is first: it is the
+   * one sent, and an SPI driver that reads whole words past the end of a
+   * short row then stays in the block.
+   */
+
+  FAR uint8_t *frame;                    /* Being drawn */
+  FAR uint8_t *glass;                    /* On the glass */
 };
 
 /****************************************************************************
@@ -1285,6 +1295,15 @@ FAR struct lcd_dev_s *uc8253_initialize(FAR struct spi_dev_s *spi,
     }
 
   memset(priv, 0, sizeof(*priv));
+
+  priv->glass = kumm_zalloc(2 * UC8253_FBSIZE);
+  if (priv->glass == NULL)
+    {
+      lcderr("ERROR: no memory for the frames\n");
+      return NULL;
+    }
+
+  priv->frame            = priv->glass + UC8253_FBSIZE;
   priv->dev.getvideoinfo = uc8253_getvideoinfo;
   priv->dev.getplaneinfo = uc8253_getplaneinfo;
   priv->dev.getpower     = uc8253_getpower;
@@ -1309,7 +1328,10 @@ FAR struct lcd_dev_s *uc8253_initialize(FAR struct spi_dev_s *spi,
   if (ret < 0)
     {
       lcderr("ERROR: no refresh thread: %d\n", ret);
-      priv->spi = NULL;
+      kumm_free(priv->glass);
+      priv->glass = NULL;
+      priv->frame = NULL;
+      priv->spi   = NULL;
       return NULL;
     }
 #endif
