@@ -47,6 +47,18 @@
 
 #define VIDEO_PLANE 0
 
+/* The framebuffer itself is in the kernel heap, or in the user heap where
+ * that is a different, roomier memory
+ */
+
+#ifdef CONFIG_LCD_FRAMEBUFFER_USER_HEAP
+#  define lcdfb_fbzalloc(s) kumm_zalloc(s)
+#  define lcdfb_fbfree(p)   kumm_free(p)
+#else
+#  define lcdfb_fbzalloc(s) kmm_zalloc(s)
+#  define lcdfb_fbfree(p)   kmm_free(p)
+#endif
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -699,7 +711,7 @@ int up_fbinitialize(int display)
   priv->stride = ((size_t)priv->xres * priv->pinfo.bpp + 7) >> 3;
   priv->fblen  = priv->stride * priv->yres;
 
-  priv->fbmem  = kmm_zalloc(priv->fblen);
+  priv->fbmem  = lcdfb_fbzalloc(priv->fblen);
   if (priv->fbmem == NULL)
     {
       lcderr("ERROR: Failed to allocate frame buffer memory\n");
@@ -827,7 +839,7 @@ void up_fbuninitialize(int display)
 
           /* Free the frame buffer allocation */
 
-          kmm_free(priv->fbmem);
+          lcdfb_fbfree(priv->fbmem);
 
           /* Free the state structure allocation */
 

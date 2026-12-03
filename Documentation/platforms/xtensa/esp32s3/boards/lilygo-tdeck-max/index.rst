@@ -209,6 +209,13 @@ The UC8253 controller is driven by ``drivers/lcd/uc8253.c`` and seen as
   a full one, which clears it; when to ask for it is the caller's choice.
 * Powering the panel down (``FBIOSET_POWER``) puts the controller in deep
   sleep; the glass keeps the image.
+* The memory behind the screen is in PSRAM, from the user heap: the
+  driver's two frames (the one being drawn and the one on the glass,
+  9600 bytes each) and ``/dev/fb0``'s framebuffer (9600 bytes,
+  ``LCD_FRAMEBUFFER_USER_HEAP``).  Internal RAM is kept for the kernel
+  heap.  The CPU copies them to the SPI bus, which has no DMA here
+  (``ESP32S3_SPI_DMA`` is off); DMA from PSRAM would need the data cache
+  written back first, which the SPI driver does not do.
 
 Keyboard
 ========
@@ -661,13 +668,14 @@ Wi-Fi rules out PSRAM in the kernel heap (``ESP32S3_SPIRAM_COMMON_HEAP``),
 so ``full`` has a separate user heap (``ESP32S3_SPIRAM_USER_HEAP``, which
 selects ``MM_KERNEL_HEAP``): ``free`` shows about 230 KB of internal RAM as
 ``Kmem`` and the 8 MB of PSRAM as ``Umem``.  Drivers, DMA buffers, the
-network stack and tmpfs take from the kernel heap; programs from the user
-heap.  The Espressif HAL frees memory from ``heap_caps_malloc()``, which is
-in the kernel heap, with plain ``free()``: the build has ``free()`` in the
-HAL's components go back to the heap the memory came from.  The user heap
-also needs the low priority work queue (``SCHED_LPWORK``), which the
-Bluetooth stack selects here: a configuration without Bluetooth has to
-set it, or the PSRAM is left out of the heaps.
+network stack and tmpfs take from the kernel heap; programs, and the
+screen's memory (see Screen), from the user heap.  The Espressif HAL frees
+memory from ``heap_caps_malloc()``, which is in the kernel heap, with plain
+``free()``: the build has ``free()`` in the HAL's components go back to the
+heap the memory came from.  The user heap also needs the low priority work
+queue (``SCHED_LPWORK``), which the Bluetooth stack selects here: a
+configuration without Bluetooth has to set it, or the PSRAM is left out of
+the heaps.
 
 Internal flash
 ==============

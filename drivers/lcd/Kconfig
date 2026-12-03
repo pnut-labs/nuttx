@@ -47,6 +47,22 @@ config LCD_FRAMEBUFFER
 		disabled because this external common framebuffer interface will
 		provide the necessary buffering.
 
+config LCD_FRAMEBUFFER_USER_HEAP
+	bool "Framebuffer from the user heap"
+	default n
+	depends on LCD_FRAMEBUFFER && MM_KERNEL_HEAP && !BUILD_KERNEL
+	---help---
+		Allocate the framebuffer from the user heap (kumm_zalloc()) instead
+		of the kernel heap (kmm_zalloc()).  On a board whose kernel heap is
+		its internal RAM and whose user heap is external RAM, such as an
+		ESP32-S3 with its PSRAM as a separate user heap
+		(ESP32S3_SPIRAM_USER_HEAP), that keeps the framebuffer out of the
+		scarce internal RAM.
+
+		The framebuffer is passed to the LCD driver's putrun() and
+		putarea(): only enable this when that driver copies from it with
+		the CPU, or when its DMA can reach the user heap.
+
 config LCD_EXTERNINIT
 	bool "External LCD Initialization"
 	default n
