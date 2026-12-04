@@ -43,6 +43,7 @@
 #include <nuttx/cancelpt.h>
 #include <nuttx/pthread.h>
 #include <nuttx/atomic.h>
+#include <nuttx/sched.h>
 
 #include "pthread.h"
 
@@ -113,6 +114,8 @@ int pthread_cond_clockwait(FAR pthread_cond_t *cond,
 
       sinfo("Give up mutex...\n");
 
+      sched_lock();
+
       atomic_add(COND_WAIT_COUNT(cond), 1);
 
       /* Give up the mutex */
@@ -128,12 +131,23 @@ int pthread_cond_clockwait(FAR pthread_cond_t *cond,
             }
         }
 
+      sched_unlock();
+
       /* Reacquire the mutex (retaining the ret). */
 
       sinfo("Re-locking...\n");
 
       status = pthread_mutex_restorelock(mutex, nlocks);
-      if (ret == 0)
+
+      /* When the wait times out (ETIMEDOUT), we must decrement
+       * wait_count to maintain proper accounting.
+       */
+
+      if (ret == ETIMEDOUT)
+        {
+          atomic_sub(COND_WAIT_COUNT(cond), 1);
+        }
+      else if (ret == 0)
         {
           ret = status;
         }
