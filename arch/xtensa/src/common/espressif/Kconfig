@@ -2222,6 +2222,17 @@ config ESPRESSIF_WIFI_DYNAMIC_RX_MGMT_BUFFER_TYPE
 	default 0 if ESPRESSIF_WIFI_STATIC_RX_MGMT_BUFFER
 	default 1 if ESPRESSIF_WIFI_DYNAMIC_RX_MGMT_BUFFER
 
+config ESPRESSIF_WIFI_NETDEV_PRIORITY
+	int "Priority of the WiFi network device's thread"
+	range 1 255
+	default 100
+	---help---
+		The priority of the thread that hands the frames the WiFi driver
+		received to the network stack, and polls it to transmit.  At the
+		default, that of most tasks, busy tasks delay received frames, and
+		a TCP stream (an internet radio, say) falls behind.  Above them,
+		received frames are handed on first; the work for each is small.
+
 config ESPRESSIF_WIFI_STATIC_RX_BUFFER_NUM
 	int "Max number of WiFi static RX buffers"
 	range 2 25
