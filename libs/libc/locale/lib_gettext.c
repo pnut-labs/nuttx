@@ -153,7 +153,11 @@ static FAR void *momap(FAR const char *path, FAR size_t *size)
   fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0)
     {
-      return map;
+      /* NULL when there is no catalogue: the cache remembers that.  Other
+       * failures may not last, so they are not remembered.
+       */
+
+      return get_errno() == ENOENT ? NULL : map;
     }
 
   /* At least the header, which molookup() reads unchecked */
@@ -619,10 +623,15 @@ FAR char *dcngettext(FAR const char *domainname,
       domainname = textdomain(NULL);
     }
 
+  /* The C locale has no catalogues: the text stays as it is, with no file
+   * to look for.
+   */
+
   lang = getenv("LANG");
-  if (lang == NULL)
+  if (lang == NULL || *lang == '\0' || strcmp(lang, "POSIX") == 0 ||
+      (lang[0] == 'C' && (lang[1] == '\0' || lang[1] == '.')))
     {
-      lang = "C";
+      return notrans;
     }
 
   path = lib_get_pathbuffer();
@@ -672,9 +681,21 @@ FAR char *dcngettext(FAR const char *domainname,
       mofile->plural_rule = "n!=1;";
       mofile->nplurals = 2;
 
-      /* Parse the plural rule from the header entry(empty string) */
+      /* Parse the plural rule from the header entry(empty string).  With
+       * no catalogue the entry has no map: it is kept, so that the next
+       * call does not look for the file again.
+       */
 
-      r = molookup(mofile->map, mofile->size, "");
+      r = NULL;
+      if (mofile->map == NULL)
+        {
+          mofile->size = 0;
+        }
+      else
+        {
+          r = molookup(mofile->map, mofile->size, "");
+        }
+
       while (r != NULL && strncmp(r, "Plural-Forms:", 13))
         {
           r = strchr(r, '\n');
@@ -710,6 +731,11 @@ FAR char *dcngettext(FAR const char *domainname,
   nxmutex_unlock(&g_lock); /* Leave look before search */
   lib_put_pathbuffer(path);
 
+  if (mofile->map == NULL)
+    {
+      return notrans;
+    }
+
   trans = molookup(mofile->map, mofile->size, msgid1);
   if (trans == NULL)
     {
@@ -721,6 +747,7 @@ FAR char *dcngettext(FAR const char *domainname,
   if (msgid2 && mofile->nplurals)
     {
       unsigned long plural = eval(mofile->plural_rule, n);
+
       if (plural >= mofile->nplurals)
         {
           return notrans;
