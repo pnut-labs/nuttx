@@ -44,7 +44,9 @@
  *
  * UC8253_IOC_FULLREFRESH - Make the next refresh a full one, which clears
  *   the ghosting partial refreshes leave behind; when to ask for it is the
- *   caller's choice.  Argument: none.
+ *   caller's choice.  Asked for the first refresh after a reset, it also
+ *   spares the clear to white the driver otherwise does first.  Argument:
+ *   none.
  */
 
 #define UC8253_IOC_FULLREFRESH  _LCDIOC(UC8253_NIOCTL_BASE + 0)
