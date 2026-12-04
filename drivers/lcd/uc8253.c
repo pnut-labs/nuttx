@@ -702,8 +702,9 @@ static int uc8253_draw(FAR struct uc8253_dev_s *priv, bool partial)
  *
  * Description:
  *   Drive the whole panel white, writing both of the controller's frames,
- *   so that every later refresh starts from a known "previous" frame.
- *   Called with panel held.
+ *   so that every later refresh starts from a known "previous" frame: the
+ *   first refresh after a reset does it first, unless that refresh is a
+ *   full one.  Called with panel held.
  *
  ****************************************************************************/
 
@@ -800,10 +801,25 @@ static int uc8253_update(FAR struct uc8253_dev_s *priv)
         }
       else
         {
-          ret = uc8253_clear(priv);
-          if (ret < 0)
+          /* Nothing is known of the glass after a reset, so the first
+           * refresh clears it first.  One asked to be full need not: it
+           * writes both of the controller's frames and drives every
+           * pixel, as the clear does, which would only cost as long again
+           * and a flash.  Only this function takes the request back, so
+           * it holds until the refresh below.
+           */
+
+          nxmutex_lock(&priv->fblock);
+          full = priv->full;
+          nxmutex_unlock(&priv->fblock);
+
+          if (!full)
             {
-              goto out;
+              ret = uc8253_clear(priv);
+              if (ret < 0)
+                {
+                  goto out;
+                }
             }
         }
     }
@@ -907,7 +923,13 @@ static int uc8253_update(FAR struct uc8253_dev_s *priv)
     }
   else if (!partial)
     {
+      /* Both of the controller's frames hold the glass frame, and so does
+       * the glass: known, even if this was the first refresh after a reset
+       */
+
       priv->stale = false;
+      priv->blank = false;
+      priv->known = true;
     }
 
 out:

@@ -207,6 +207,11 @@ The UC8253 controller is driven by ``drivers/lcd/uc8253.c`` and seen as
 * A partial refresh leaves a little ghosting behind.  The
   ``UC8253_IOC_FULLREFRESH`` ioctl on ``/dev/fb0`` makes the next refresh
   a full one, which clears it; when to ask for it is the caller's choice.
+* Nothing is known of the glass after a reset, so the first refresh
+  clears it to white first, with a full refresh, for the partial ones
+  after it.  When that first refresh is asked to be full, the clear is
+  left out: the picture is on the glass about a second sooner, with one
+  flash less.
 * Powering the panel down (``FBIOSET_POWER``) puts the controller in deep
   sleep; the glass keeps the image.
 * The memory behind the screen is in PSRAM, from the user heap: the
@@ -727,8 +732,8 @@ Offset       Size     What
   no frame buffer (MCUboot has some 14 KB of RAM left with 4 MB slots),
   powers the LoRa radio through the XL9555 if it is off (unpowered, the
   radio loads the shared bus), and does not wait for each partial
-  refresh: the swap takes about 3 s longer.  NuttX clears the panel when
-  it starts.
+  refresh: the swap takes about 3 s longer.  NuttX's first refresh after
+  it is a full one, which clears the panel.
 
 Power management
 ================
