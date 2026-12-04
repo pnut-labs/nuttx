@@ -24,6 +24,7 @@
 
 #include <nuttx/config.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -110,6 +111,18 @@
 #  endif
 #  define HDR_ATTR              __attribute__((section(".entry_addr"))) \
                                 __attribute__((used))
+#endif
+
+/* MCUboot's word on the SPI RAM test, the last of the RTC slow memory
+ * kept for it (ESP32S3_MCUBOOT_MEMTEST_EVERY; the board's
+ * bootloader/progress.c writes it)
+ */
+
+#if defined(CONFIG_ESP32S3_MCUBOOT_MEMTEST_EVERY) && \
+    CONFIG_ESP32S3_MCUBOOT_MEMTEST_EVERY > 0
+#  define MCUBOOT_MEMTEST_WORD  0x50001ffc
+#  define MCUBOOT_MEMTEST_RUN   0x4d454d31  /* "MEM1": test the SPI RAM */
+#  define MCUBOOT_MEMTEST_SKIP  0x4d454d30  /* "MEM0": do not */
 #endif
 
 /****************************************************************************
@@ -202,6 +215,64 @@ uint32_t g_idlestack[IDLETHREAD_STACKWORDS]
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: mcuboot_memtest
+ *
+ * Description:
+ *   MCUboot's word on the SPI RAM test, read and cleared: 1 to run the
+ *   test, 0 to skip it, -1 when MCUboot said nothing (an older MCUboot).
+ *
+ ****************************************************************************/
+
+#ifdef MCUBOOT_MEMTEST_WORD
+static int mcuboot_memtest(void)
+{
+  volatile uint32_t *word = (volatile uint32_t *)MCUBOOT_MEMTEST_WORD;
+  uint32_t told = *word;
+
+  *word = 0;
+  if (told == MCUBOOT_MEMTEST_RUN)
+    {
+      return 1;
+    }
+  else if (told == MCUBOOT_MEMTEST_SKIP)
+    {
+      return 0;
+    }
+
+  return -1;
+}
+#endif
+
+/****************************************************************************
+ * Name: spiram_test_due
+ *
+ * Description:
+ *   Whether this start tests the SPI RAM: as MCUboot says, when it says;
+ *   otherwise at every start.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_ESP32S3_SPIRAM_MEMTEST
+static bool spiram_test_due(void)
+{
+#ifdef MCUBOOT_MEMTEST_WORD
+  int told = mcuboot_memtest();
+
+  if (told >= 0)
+    {
+      ets_printf("SPIRAM test: %s, as MCUboot says\n",
+                 told ? "run" : "skipped");
+      return told == 1;
+    }
+
+  ets_printf("SPIRAM test: no word from MCUboot\n");
+#endif
+
+  return true;
+}
+#endif
 
 /****************************************************************************
  * Name: configure_cpu_caches
@@ -416,7 +487,7 @@ noinstrument_function void noreturn_function IRAM_ATTR __esp32s3_start(void)
         }
 
 #  if defined(CONFIG_ESP32S3_SPIRAM_MEMTEST)
-      if (esp_spiram_test() != OK)
+      if (spiram_test_due() && esp_spiram_test() != OK)
         {
           ets_printf("SPIRAM test failed\n");
           PANIC();
