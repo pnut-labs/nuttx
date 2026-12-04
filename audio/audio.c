@@ -1438,7 +1438,16 @@ static inline void audio_dequeuebuffer(FAR struct audio_upperhalf_s *upper,
   if (upper->info.type == AUDIO_TYPE_OUTPUT)
     {
       apb->nbytes = 0;
-      memset(apb->samp, 0, apb->nmaxbytes);
+
+      /* A buffer of the shared ring is cleared: it may be played again as
+       * silence (AUDIOIOC_RESETSTATUS) or written only in part.  An
+       * application's own buffer is its own to fill.
+       */
+
+      if (upper->periods > 0)
+        {
+          memset(apb->samp, 0, apb->nmaxbytes);
+        }
     }
 
   flags = spin_lock_irqsave_nopreempt(&upper->spinlock);
