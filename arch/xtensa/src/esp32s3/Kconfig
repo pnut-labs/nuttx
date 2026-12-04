@@ -3102,6 +3102,25 @@ config ESP32S3_MCUBOOT_PROGRESS
 		1.5 MB firmware takes about a minute.  Only a board that has that
 		file offers this; it is never built into NuttX.
 
+config ESP32S3_MCUBOOT_MEMTEST_EVERY
+	int "MCUboot has the PSRAM tested at one start in this many"
+	default 0
+	range 0 1000
+	depends on ESP32S3_MCUBOOT_PROGRESS && ESP32S3_SPIRAM_MEMTEST
+	---help---
+		0: MCUboot leaves the PSRAM test to NuttX (ESP32S3_SPIRAM_MEMTEST).
+		N: MCUboot decides, early in its start, whether this start tests
+		the PSRAM: at every Nth start, counted in the last 16 bytes of the
+		RTC's slow memory, which NuttX then leaves alone.  A start that
+		finds no count there it can trust (after a power-up, the memory
+		holds noise) decides at random, one start in N, and counts on
+		from there.  On a start that tests, the board's
+		bootloader/progress.c shows that the memory is being checked,
+		during MCUboot's check of the image and the test.  MCUboot hands
+		its decision to NuttX in the last of those words; NuttX reads it,
+		clears it, and tests or not as told.  With no word from MCUboot
+		(an older one), NuttX tests as ESP32S3_SPIRAM_MEMTEST says.
+
 config ESP32S3_APP_MCUBOOT_HEADER_SIZE
 	int "Application image header size (in bytes)"
 	default 32

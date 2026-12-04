@@ -38,15 +38,22 @@ MCUBOOT_ESPDIR     = $(MCUBOOT_SRCDIR)/boot/espressif
 MCUBOOT_TOOLCHAIN  = $(TOPDIR)/tools/esp32s3/mcuboot_toolchain_esp32s3.cmake
 MCUBOOT_PATCHES    = $(TOOLSDIR)/patches/mcuboot-max-img-sectors.patch
 MCUBOOT_PATCHES   += $(TOOLSDIR)/patches/mcuboot-swap-progress.patch
+MCUBOOT_PATCHES   += $(TOOLSDIR)/patches/mcuboot-board-hooks.patch
 
-# The board's own MCUboot sources, which show a swap's progress
+# The board's own MCUboot sources, which show a swap's progress, and the
+# memory check on a start that tests the PSRAM; with their headers
 
 ifeq ($(CONFIG_ESP32S3_MCUBOOT_PROGRESS),y)
   MCUBOOT_BOARD_SOURCES = $(BOARD_DIR)/bootloader/progress.c
   ifeq ($(wildcard $(MCUBOOT_BOARD_SOURCES)),)
     $(error ESP32S3_MCUBOOT_PROGRESS needs $(MCUBOOT_BOARD_SOURCES))
   endif
+  MCUBOOT_BOARD_HEADERS = $(wildcard $(BOARD_DIR)/bootloader/*.h)
 endif
+
+# MCUboot has the PSRAM tested at one start in so many: 0, never decides
+
+MCUBOOT_MEMTEST    = $(or $(CONFIG_ESP32S3_MCUBOOT_MEMTEST_EVERY),0)
 
 # The most sectors a slot may span: 512, MCUboot's own, for a .config
 # from before the option
@@ -112,6 +119,7 @@ ifeq ($(CONFIG_ESP32S3_APP_FORMAT_MCUBOOT),y)
 		$(if $(CONFIG_ESP32S3_MCUBOOT_SWAP_USING_MOVE),,$(call cfg_val,CONFIG_ESP_SCRATCH_SIZE,$(CONFIG_ESP32S3_OTA_SCRATCH_SIZE))) \
 		$(call cfg_val,CONFIG_ESP_MAX_IMG_SECTORS,$(MCUBOOT_SECTORS)) \
 		$(if $(MCUBOOT_BOARD_SOURCES),$(call cfg_val,CONFIG_ESP_BOARD_SOURCES,$(MCUBOOT_BOARD_SOURCES))) \
+		$(if $(filter-out 0,$(MCUBOOT_MEMTEST)),$(call cfg_val,CONFIG_ESP_MEMTEST_EVERY,$(MCUBOOT_MEMTEST))) \
 		$(if $(CONFIG_UART0_SERIAL_CONSOLE)$(CONFIG_UART1_SERIAL_CONSOLE),$(call cfg_en,CONFIG_ESP_CONSOLE_UART)) \
 		$(if $(CONFIG_UART0_SERIAL_CONSOLE),$(call cfg_val,CONFIG_ESP_CONSOLE_UART_NUM,0)) \
 		$(if $(CONFIG_UART1_SERIAL_CONSOLE),$(call cfg_val,CONFIG_ESP_CONSOLE_UART_NUM,1)) \
@@ -169,12 +177,12 @@ $(HALDIR): | $(BOOTLOADER_DIR)
 	$(Q) git -C $(HALDIR) checkout --quiet $(ESP_HAL_3RDPARTY_VERSION_FOR_MCUBOOT)
 
 # The patches make MCUboot take CONFIG_ESP_MAX_IMG_SECTORS, and build a
-# board's CONFIG_ESP_BOARD_SOURCES, which may show a swap's progress; each
-# is applied once, to a clone made before it too.  After a change to one:
-# make clean_bootloader.
+# board's CONFIG_ESP_BOARD_SOURCES, which may show a swap's progress, and
+# call the board at its start and at its end; each is applied once, to a
+# clone made before it too.  After a change to one: make clean_bootloader.
 
 $(BOOTLOADER_BIN): $(HALDIR) $(MCUBOOT_SRCDIR) $(BOOTLOADER_CONFIG) $(MCUBOOT_PATCHES) \
-		  $(MCUBOOT_BOARD_SOURCES)
+		  $(MCUBOOT_BOARD_SOURCES) $(MCUBOOT_BOARD_HEADERS)
 	$(Q) for patch in $(MCUBOOT_PATCHES); do \
 		if ! git -C "$(MCUBOOT_SRCDIR)" apply --reverse --check $$patch 2>/dev/null; then \
 			git -C "$(MCUBOOT_SRCDIR)" apply $$patch || exit 1; \

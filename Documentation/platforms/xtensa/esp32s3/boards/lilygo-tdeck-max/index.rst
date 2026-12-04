@@ -734,6 +734,37 @@ Offset       Size     What
   radio loads the shared bus), and does not wait for each partial
   refresh: the swap takes about 3 s longer.  NuttX's first refresh after
   it is a full one, which clears the panel.
+* ``ESP32S3_MCUBOOT_MEMTEST_EVERY`` (with ``ESP32S3_MCUBOOT_PROGRESS`` and
+  ``ESP32S3_SPIRAM_MEMTEST``) has MCUboot decide whether a start tests the
+  PSRAM: at one start in N.  It counts the starts in the last 16 bytes of
+  the RTC's slow memory (from ``0x50001ff0``), which NuttX's memory map
+  then leaves out.  A start that finds no count there it can trust, as
+  after a power-up, decides at random, one start in N, with the chip's
+  random number generator (its noise source, the SAR ADC, is on while
+  MCUboot checks the image), and counts on from there.  The resets that
+  leave the RTC alone should keep the count: a software reset (reason 3)
+  and a reset over USB (21) keep the RTC's registers (see the clock,
+  below).  The ESP32-S3 never powers the RTC's memory down in light or
+  deep sleep.  None of this has been tried on the board yet, nor the
+  ``RST`` button.
+* On a start that tests, MCUboot draws the boot screen's "pnut" with
+  "Checking memory…" under it, before it checks the image (the lines are
+  in ``progress_text.h``), and leaves the refresh, about a second, to run
+  while it checks the image, some 3 s; before NuttX starts, it waits for
+  the refresh's end and powers the panel down.  A swap on that start
+  draws its own screen, and the memory check's is drawn again after it.
+  MCUboot hands its decision to NuttX in the last word of those 16 bytes,
+  which NuttX reads and clears before the test; with no word there (an
+  older MCUboot), NuttX tests at every start.  The console shows each
+  step::
+
+    [esp32s3] [INF] PSRAM test: reset reason 3, counted start 10, 1 in 5: test
+    [esp32s3] [INF] PSRAM test: screen sent in <ms> ms
+    [esp32s3] [INF] PSRAM test: refresh begun <ms> ms ago, waited <ms> ms
+    [esp32s3] [INF] PSRAM test: NuttX told to run it
+    SPIRAM test: run, as MCUboot says
+
+  ``random`` in place of ``counted`` marks a start that found no count.
 
 Power management
 ================

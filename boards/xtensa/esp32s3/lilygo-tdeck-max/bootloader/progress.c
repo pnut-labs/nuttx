@@ -25,6 +25,9 @@
  * NuttX, so it has only Espressif's HAL and the chip's ROM.  The panel's
  * bus is driven by hand: there is no room for a frame buffer, so each row
  * is made as it is sent.
+ *
+ * Here too MCUboot decides whether this start tests the PSRAM, and says
+ * so on the panel while it does (CONFIG_ESP32S3_MCUBOOT_MEMTEST_EVERY).
  */
 
 /****************************************************************************
@@ -37,6 +40,9 @@
 #include <bootutil/bootutil_log.h>
 #include <bootutil/bootutil_public.h>
 #include <mcuboot_config/mcuboot_config.h>
+#include <bootloader_random.h>
+#include <esp_board.h>
+#include <esp_cpu.h>
 #include <esp_rom_gpio.h>
 #include <esp_rom_sys.h>
 #include <hal/gpio_ll.h>
@@ -111,6 +117,43 @@
 #define WIN_Y0          BAR_Y
 #define WIN_Y1          (BAR_Y + BAR_H)
 
+/* The memory check's screen: the boot screen's (pnut-os), "pnut" where it
+ * has it, and under its line, where it has three dots, the line below
+ * centred
+ */
+
+#define WORD_X          50
+#define WORD_Y          98
+#define CHECKING_Y      174
+
+/* The PSRAM test, at one start in CONFIG_ESP_MEMTEST_EVERY.  The count is
+ * kept at the end of the RTC's slow memory, which NuttX leaves to MCUboot
+ * (boards/xtensa/esp32s3/common/scripts/flat_memory.ld): a reset keeps it
+ * unless the RTC loses its power.  The last word tells NuttX
+ * (arch/xtensa/src/esp32s3/esp32s3_start.c), which clears it.
+ */
+
+#define MEMTEST_RTC     0x50001ff0    /* The last 16 bytes */
+#define MEMTEST_MAGIC   0x4d434e54    /* "MCNT": a count written here */
+#define MEMTEST_RUN     0x4d454d31    /* "MEM1": NuttX tests the PSRAM */
+#define MEMTEST_SKIP    0x4d454d30    /* "MEM0": NuttX does not */
+
+/****************************************************************************
+ * Private Types
+ ****************************************************************************/
+
+/* At MEMTEST_RTC.  After a power-up the memory holds noise: the magic word
+ * and the count's complement tell a count written here from it.
+ */
+
+struct memtest_s
+{
+  uint32_t magic;
+  uint32_t count;               /* The starts since the count began */
+  uint32_t check;               /* ~count */
+  uint32_t word;                /* MEMTEST_RUN or MEMTEST_SKIP, for NuttX */
+};
+
 /****************************************************************************
  * Private Data
  ****************************************************************************/
@@ -119,8 +162,15 @@ static const struct text_s *g_title;
 
 static bool g_shown;          /* The screen drawn, at this start */
 static bool g_drawing;        /* A partial refresh started, not finished */
+static bool g_full;           /* A full refresh started, not finished */
+static bool g_check;          /* The screen is the memory check's */
 static int g_fill;            /* The blocks the panel shows, or is drawing */
 static uint32_t g_tenth;      /* The last tenth logged */
+
+#ifdef CONFIG_ESP_MEMTEST_EVERY
+static bool g_memtest;        /* This start tests the PSRAM */
+static uint32_t g_sent;       /* When the memory check's refresh started */
+#endif
 
 /****************************************************************************
  * Private Functions
@@ -379,6 +429,13 @@ static bool screen_black(int x, int y, int fill)
   int bx0;
   int bx1;
 
+  if (g_check)
+    {
+      return text_black(&g_word, WORD_X, WORD_Y, x, y) ||
+             text_black(&g_checking, (EPD_XRES - g_checking.w) / 2,
+                        CHECKING_Y, x, y);
+    }
+
   if (y >= BAR_Y && y < BAR_Y + BAR_H && x >= BAR_X && x < BAR_X + BAR_W)
     {
       /* Which block, if any: each starts where its share of the width,
@@ -474,9 +531,11 @@ static void epd_after(void)
   epd_cmd2(EPD_PSR, 0x1f, 0x0d);
 }
 
-/* The whole screen, waiting for it: both frames get it */
+/* The whole screen: both frames get it, and the refresh is started, not
+ * waited for
+ */
 
-static void epd_full(int fill)
+static void epd_full_start(int fill)
 {
   epd_cmd(EPD_DTM1);
   epd_data(0, EPD_XRES, 0, EPD_YRES, fill);
@@ -486,13 +545,33 @@ static void epd_full(int fill)
   epd_cmd1(EPD_TSSET, 0x5a);
   epd_cmd1(EPD_CDI, 0x97);
   epd_cmd(EPD_POWER_ON);
-  if (epd_wait(EPD_POWER_MS))
+  if (!epd_wait(EPD_POWER_MS))
     {
-      epd_cmd(EPD_DRF);
-      epd_wait(EPD_DRAW_MS);
+      epd_after();
+      return;
     }
 
-  epd_after();
+  epd_cmd(EPD_DRF);
+  esp_rom_delay_us(1000);       /* Then it says it is busy */
+  g_full = true;
+}
+
+/* The full refresh started, if any, waited for */
+
+static void epd_full_end(void)
+{
+  if (g_full)
+    {
+      epd_wait(EPD_DRAW_MS);
+      epd_after();
+      g_full = false;
+    }
+}
+
+static void epd_full(int fill)
+{
+  epd_full_start(fill);
+  epd_full_end();
 }
 
 /* The fill, from what the panel shows to the new: the previous frame and
@@ -536,10 +615,17 @@ static void epd_partial_end(void)
   g_drawing = false;
 }
 
-/* Set up the lines and the panel, and draw the screen, waiting */
+/* Set up the lines and the panel, once a refresh under way has ended */
 
-static void show(int swap_type, int fill)
+static void epd_init(void)
 {
+  epd_full_end();
+  if (g_drawing)
+    {
+      epd_wait(EPD_DRAW_MS);
+      epd_partial_end();
+    }
+
   pin_out(PIN_LORA_CS, 1);
   pin_out(PIN_SD_CS, 1);
   pin_out(PIN_EPD_CS, 1);
@@ -551,18 +637,79 @@ static void show(int swap_type, int fill)
 
   lora_power();
 
-  g_title = swap_type == BOOT_SWAP_TYPE_REVERT ? &g_title_undo :
-                                                 &g_title_update;
-
   gpio_ll_set_level(&GPIO, PIN_EPD_RST, 0);
   esp_rom_delay_us(10000);
   gpio_ll_set_level(&GPIO, PIN_EPD_RST, 1);
   esp_rom_delay_us(10000);
   epd_cmd2(EPD_PSR, 0x1f, 0x0d);
+}
+
+/* Set up the lines and the panel, and draw the screen, waiting */
+
+static void show(int swap_type, int fill)
+{
+  epd_init();
+
+  g_check = false;
+  g_title = swap_type == BOOT_SWAP_TYPE_REVERT ? &g_title_undo :
+                                                 &g_title_update;
 
   epd_full(fill);
   g_fill = fill;
 }
+
+#ifdef CONFIG_ESP_MEMTEST_EVERY
+
+/* Milliseconds since a cycle count: right for some 50 s at 80 MHz */
+
+static uint32_t ms_since(uint32_t start)
+{
+  return (esp_cpu_get_cycle_count() - start) /
+         (esp_rom_get_cpu_ticks_per_us() * 1000);
+}
+
+/* Whether this start tests the PSRAM: at every Nth start counted.  A
+ * start that finds no count it can trust begins one at random, from 0 to
+ * N - 1 (noise is a random word), and so tests at random too, one start
+ * in N.  N is at least 1.  Returns whether the count was found; the
+ * decision in *run.
+ */
+
+static bool memtest_due(volatile struct memtest_s *saved, uint32_t every,
+                        uint32_t noise, bool *run)
+{
+  uint32_t count = saved->count;
+  bool found;
+
+  found = saved->magic == MEMTEST_MAGIC && saved->check == ~count;
+  if (found)
+    {
+      count++;
+    }
+  else
+    {
+      count = noise % every;
+    }
+
+  saved->magic = MEMTEST_MAGIC;
+  saved->count = count;
+  saved->check = ~count;
+
+  *run = count % every == 0;
+  return found;
+}
+
+/* The memory check's screen, the refresh started, not waited for */
+
+static void show_check(void)
+{
+  epd_init();
+  g_check = true;
+  epd_full_start(0);
+  g_sent = esp_cpu_get_cycle_count();
+}
+
+#endif /* CONFIG_ESP_MEMTEST_EVERY */
 
 /****************************************************************************
  * Public Functions
@@ -630,3 +777,75 @@ void boot_swap_progress(int swap_type, uint32_t done, uint32_t total)
     }
 }
 
+#ifdef CONFIG_ESP_MEMTEST_EVERY
+
+/* Early in MCUboot's start, before it checks the image (esp_board.h):
+ * whether this start tests the PSRAM, and if it does, the memory check's
+ * screen.  Its refresh, about a second, goes on while MCUboot checks the
+ * image, some 3 s.
+ */
+
+void esp_board_start(void)
+{
+  volatile struct memtest_s *saved =
+    (volatile struct memtest_s *)MEMTEST_RTC;
+  uint32_t start = esp_cpu_get_cycle_count();
+  uint32_t noise;
+  bool found;
+
+  bootloader_fill_random(&noise, sizeof(noise));
+  found = memtest_due(saved, CONFIG_ESP_MEMTEST_EVERY, noise, &g_memtest);
+  BOOT_LOG_INF("PSRAM test: reset reason %d, %s start %u, 1 in %u: %s",
+               (int)esp_rom_get_reset_reason(0),
+               found ? "counted" : "random", (unsigned)saved->count,
+               (unsigned)CONFIG_ESP_MEMTEST_EVERY,
+               g_memtest ? "test" : "no test");
+
+  if (g_memtest)
+    {
+      show_check();
+      BOOT_LOG_INF("PSRAM test: screen sent in %u ms",
+                   (unsigned)ms_since(start));
+    }
+}
+
+/* Before the image starts, or MCUboot stops (esp_board.h): the memory
+ * check's refresh waited for, so that NuttX finds the panel idle and
+ * powered down, and NuttX told.  A swap meanwhile drew its own screen:
+ * the memory check's is drawn again, waiting for it.
+ */
+
+void esp_board_end(void)
+{
+  volatile struct memtest_s *saved =
+    (volatile struct memtest_s *)MEMTEST_RTC;
+  uint32_t start;
+  uint32_t after;
+
+  if (g_memtest)
+    {
+      if (!g_check)
+        {
+          show_check();
+        }
+
+      if (g_full)
+        {
+          after = ms_since(g_sent);
+          start = esp_cpu_get_cycle_count();
+          epd_full_end();
+          BOOT_LOG_INF("PSRAM test: refresh begun %u ms ago, waited %u ms",
+                       (unsigned)after, (unsigned)ms_since(start));
+        }
+      else
+        {
+          BOOT_LOG_WRN("PSRAM test: the screen was not refreshed");
+        }
+    }
+
+  saved->word = g_memtest ? MEMTEST_RUN : MEMTEST_SKIP;
+  BOOT_LOG_INF("PSRAM test: NuttX told to %s",
+               g_memtest ? "run it" : "skip it");
+}
+
+#endif /* CONFIG_ESP_MEMTEST_EVERY */
