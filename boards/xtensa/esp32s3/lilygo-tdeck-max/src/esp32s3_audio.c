@@ -33,7 +33,9 @@
  * mode, AUDIO_FORMAT_RAW, plays raw PCM as configured, and a WAV file as
  * its header says); recording is /dev/audio/pcm_in0.  Both are the same
  * codec, set up twice: use one at a time.  The amplifier is switched on
- * while the output is reserved by a player.  I2S stops in light sleep, so
+ * while the output is reserved by a player and started, and off before
+ * the codec stops or is shut down, so that the codec's power-down is not
+ * heard as a pop.  I2S stops in light sleep, so
  * the chip stays out of it while either device is reserved.
  ****************************************************************************/
 
@@ -82,7 +84,9 @@
  * Private Types
  ****************************************************************************/
 
-/* A device's operations, with reserve, release and shutdown extended */
+/* A device's operations, with reserve, release, shutdown, start and stop
+ * extended
+ */
 
 struct tdeck_audio_s
 {
@@ -216,11 +220,65 @@ static int tdeck_audio_shutdown(FAR struct audio_lowerhalf_s *dev)
 {
   FAR struct tdeck_audio_s *priv =
     container_of(dev->ops, struct tdeck_audio_s, ops);
-  int ret = priv->orig->shutdown(dev);
+  int ret;
+
+  /* The amplifier off first: the shutdown resets the codec, which powers
+   * its output stage down (see tdeck_audio_stop)
+   */
+
+  if (priv->amp && priv->used)
+    {
+      tdeck_amp(false);
+    }
+
+  ret = priv->orig->shutdown(dev);
 
   tdeck_audio_use(priv, false);
   return ret;
 }
+
+/****************************************************************************
+ * Name: tdeck_audio_start / tdeck_audio_stop
+ *
+ * Description:
+ *   The output's amplifier is off before the codec stops: the codec's stop
+ *   powers its output stage down, a step the amplifier played as a pop at
+ *   the end of a sound.  A start after such a stop, still reserved, switches
+ *   it on again.  A stream that ends with a final buffer and no stop (as
+ *   nxplayer's does) is powered down by the codec's worker before any
+ *   wrapper here runs, and can still pop.
+ *
+ ****************************************************************************/
+
+static int tdeck_audio_start(FAR struct audio_lowerhalf_s *dev
+                             RSESSION_ARG)
+{
+  FAR struct tdeck_audio_s *priv =
+    container_of(dev->ops, struct tdeck_audio_s, ops);
+
+  if (priv->amp && priv->used)
+    {
+      tdeck_amp(true);
+    }
+
+  return priv->orig->start(dev SESSION_PASS);
+}
+
+#ifndef CONFIG_AUDIO_EXCLUDE_STOP
+static int tdeck_audio_stop(FAR struct audio_lowerhalf_s *dev
+                            RSESSION_ARG)
+{
+  FAR struct tdeck_audio_s *priv =
+    container_of(dev->ops, struct tdeck_audio_s, ops);
+
+  if (priv->amp && priv->used)
+    {
+      tdeck_amp(false);
+    }
+
+  return priv->orig->stop(dev SESSION_PASS);
+}
+#endif
 
 /****************************************************************************
  * Name: tdeck_audio_wrap
@@ -239,6 +297,10 @@ static void tdeck_audio_wrap(FAR struct tdeck_audio_s *priv,
   priv->ops.reserve  = tdeck_audio_reserve;
   priv->ops.release  = tdeck_audio_release;
   priv->ops.shutdown = tdeck_audio_shutdown;
+  priv->ops.start    = tdeck_audio_start;
+#ifndef CONFIG_AUDIO_EXCLUDE_STOP
+  priv->ops.stop     = tdeck_audio_stop;
+#endif
   dev->ops           = &priv->ops;
 
 #ifdef CONFIG_PM

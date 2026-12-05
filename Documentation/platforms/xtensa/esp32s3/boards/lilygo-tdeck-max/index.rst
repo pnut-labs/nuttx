@@ -532,9 +532,11 @@ for example with raw 16-bit mono files at 16 kHz on the microSD card::
 * ``pcm0`` and ``pcm_in0`` are the same codec, set up twice: use one at a
   time, as closing either resets the codec.
 * The speaker's amplifier (``amp_en``) is on while the playback device is
-  reserved, and goes off when it is closed for the last time, even by a
-  player that was killed.  Between streams the codec's analog side is
-  powered down.
+  reserved and started.  It goes off before the codec stops or is shut
+  down, so the codec's power-down is not heard, and when the device is
+  closed for the last time, even by a player that was killed.  Between
+  streams the codec's analog side is powered down.  A stream that ends
+  with a final buffer and no stop (``nxplayer``'s) can still pop.
 * A player killed mid-stream leaves ``pcm0`` reserved: it is busy until
   the next restart.
 * The vendor's pin table and macros name the two data lines the other way
