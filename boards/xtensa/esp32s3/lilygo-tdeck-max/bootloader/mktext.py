@@ -21,17 +21,18 @@
 #
 ############################################################################
 
-"""Render the progress screen's lines into progress_text.h.
+"""Render the bootloader screens' lines into progress_text.h.
 
-    mktext.py IBMPlexSans-Regular.ttf IBMPlexSans-Bold.ttf > progress_text.h
+    mktext.py IBMPlexSans-Regular.ttf IBMPlexSans-Bold.ttf \
+              IBMPlexMono-Bold.ttf > progress_text.h
 
 MCUboot cannot draw text from a font, so each line is drawn here, once:
 FreeType renders it for a monochrome target with its auto-hinter, which
 fits the outlines and the advances to whole pixels, as the panel shows
 them.  A line is a bitmap, a row at a time, the leftmost pixel the most
-significant bit, a set bit black.  The fonts are IBM Plex Sans (SIL Open
-Font License 1.1, https://github.com/IBM/plex), as in the device's
-interface design; they are not kept here.  Needs freetype-py.  The
+significant bit, a set bit black.  The fonts are IBM Plex Sans and IBM
+Plex Mono (SIL Open Font License 1.1, https://github.com/IBM/plex), as in
+the device's interface design; they are not kept here.  Needs freetype-py.  The
 header here was made with FreeType 2.13.2 (freetype-py 2.5.1): another
 version may hint a few pixels differently.
 """
@@ -44,6 +45,8 @@ LINES = [
     ("title_update", "bold", 15, "Installing the update"),
     ("title_undo", "bold", 15, "Undoing the update"),
     ("caption", "regular", 12, "Don't switch off \u00b7 about a minute"),
+    ("word", "mono", 58, "pnut"),
+    ("checking", "regular", 14, "Checking memory\u2026"),
 ]
 
 BANNER = "/" + "*" * 76 + "\n * %s\n " + "*" * 76 + "/"
@@ -100,7 +103,8 @@ def emit(name, width, height, rows, text):
                 if x < width and row[x]:
                     byte |= 0x80 >> bit
             data.append(byte)
-    out = ["/* %s */" % text.replace("\u00b7", "-"), ""]
+    comment = text.replace("\u00b7", "-").replace("\u2026", "...")
+    out = ["/* %s */" % comment, ""]
     out.append("static const uint8_t g_%s_bits[%d] =" % (name, len(data)))
     out.append("{")
     for i in range(0, len(data), 12):
@@ -116,15 +120,15 @@ def emit(name, width, height, rows, text):
 
 
 def main():
-    fonts = {"regular": sys.argv[1], "bold": sys.argv[2]}
+    fonts = {"regular": sys.argv[1], "bold": sys.argv[2], "mono": sys.argv[3]}
     out = [
         "/" + "*" * 76,
         " * boards/xtensa/esp32s3/lilygo-tdeck-max/bootloader/progress_text.h",
         " *",
         " * SPDX-License-Identifier: Apache-2.0",
         " *",
-        " * Made by mktext.py from IBM Plex Sans (SIL Open Font License 1.1):",
-        " * do not edit.",
+        " * Made by mktext.py from IBM Plex Sans and IBM Plex Mono (SIL Open Font",
+        " * License 1.1): do not edit.",
         " *",
         " " + "*" * 76 + "/",
         "",

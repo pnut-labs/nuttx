@@ -75,6 +75,18 @@
 
 #define RESERVE_RTC_MEM     24
 
+/* The end of RTC slow memory is MCUboot's when it decides the PSRAM test:
+ * its count of the starts, and its word to NuttX
+ * (ESP32S3_MCUBOOT_MEMTEST_EVERY)
+ */
+
+#if defined(CONFIG_ESP32S3_MCUBOOT_MEMTEST_EVERY) && \
+    CONFIG_ESP32S3_MCUBOOT_MEMTEST_EVERY > 0
+#  define RESERVE_RTC_SLOW_MEM  16
+#else
+#  define RESERVE_RTC_SLOW_MEM  0
+#endif
+
 MEMORY
 {
   metadata (RX) :   org = 0x0, len = 0x30
@@ -142,5 +154,6 @@ MEMORY
    */
 
   rtc_slow_seg(RW)  :    org = 0x50000000 + CONFIG_ESP32S3_ULP_COPROC_RESERVE_MEM,
-                         len = 0x2000 - CONFIG_ESP32S3_ULP_COPROC_RESERVE_MEM
+                         len = 0x2000 - CONFIG_ESP32S3_ULP_COPROC_RESERVE_MEM -
+                               RESERVE_RTC_SLOW_MEM
 }
