@@ -1582,7 +1582,15 @@ static int es8311_start(FAR struct audio_lowerhalf_s *dev)
 
   ret |= es8311_writereg(priv, ES8311_SYSTEM_REG0D, 0x01);
   ret |= es8311_writereg(priv, ES8311_ADC_REG15,    0x40);
-  ret |= es8311_writereg(priv, ES8311_DAC_REG37,    0x48);
+
+  /* No soft ramp of the DAC's volume (DAC_RAMPRATE 0), as Espressif's own
+   * driver sets it, and as es8311_stop() and es8311_reset() already do.
+   * With 0.25 dB per 32 LRCK (0x48) every stream faded in from near
+   * silence as it started: short sounds, such as a key click, were not
+   * heard, and longer ones lost their start.
+   */
+
+  ret |= es8311_writereg(priv, ES8311_DAC_REG37,    0x08);
   ret |= es8311_writereg(priv, ES8311_GP_REG45,     0x00);
 
   /* Set internal reference signal (ADCL + DACR) */
