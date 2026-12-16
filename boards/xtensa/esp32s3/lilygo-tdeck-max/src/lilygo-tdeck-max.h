@@ -94,6 +94,19 @@ int tdeck_xl9555_write(uint8_t pin, bool on);
 #endif
 
 /****************************************************************************
+ * Name: tdeck_xl9555_read
+ *
+ * Description:
+ *   Read the level of one of the XL9555's lines (XL9555_*), for a driver on
+ *   the board.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_IOEXPANDER_PCA9555
+int tdeck_xl9555_read(uint8_t pin, FAR bool *on);
+#endif
+
+/****************************************************************************
  * Name: tdeck_keyboard_initialize
  *
  * Description:
