@@ -1976,6 +1976,13 @@ config LCD_UC8253
 		only the area that changed when that is part of the screen, or the
 		whole of it.
 
+		A refresh that fails, the controller staying busy or saying it is
+		done sooner than a refresh could be (50 ms), resets the controller
+		and sets it up again before the next refresh, which is a full one.
+		After the first failure in a row the refresh is tried again at
+		once.  Failures (the 1st, 2nd, 4th... in a row) and the refresh
+		that works again are logged as warnings.
+
 if LCD_UC8253
 
 config LCD_UC8253_FREQUENCY
