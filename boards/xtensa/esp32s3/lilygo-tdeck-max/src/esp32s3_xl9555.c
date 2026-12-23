@@ -561,3 +561,41 @@ int tdeck_xl9555_write(uint8_t pin, bool on)
 
   return -EINVAL;
 }
+
+/****************************************************************************
+ * Name: tdeck_xl9555_read
+ *
+ * Description:
+ *   Read the level of one of the XL9555's lines, for a driver on the
+ *   board: the audio driver, whether the switch in front of the speaker's
+ *   amplifier carries the modem's audio.
+ *
+ * Input Parameters:
+ *   pin - The line, XL9555_*.
+ *   on  - Where to return its level.
+ *
+ * Returned Value:
+ *   Zero (OK) on success; -ENODEV before the XL9555 is set up; -EINVAL
+ *   for a line it does not drive; another negated errno value on failure.
+ *
+ ****************************************************************************/
+
+int tdeck_xl9555_read(uint8_t pin, FAR bool *on)
+{
+  size_t i;
+
+  if (g_xl9555 == NULL)
+    {
+      return -ENODEV;
+    }
+
+  for (i = 0; i < nitems(g_lines); i++)
+    {
+      if (g_lines[i].pin == pin)
+        {
+          return IOEXP_READPIN(g_xl9555, pin, on);
+        }
+    }
+
+  return -EINVAL;
+}

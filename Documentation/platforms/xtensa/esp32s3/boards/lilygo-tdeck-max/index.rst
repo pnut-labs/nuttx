@@ -534,9 +534,14 @@ for example with raw 16-bit mono files at 16 kHz on the microSD card::
 * The speaker's amplifier (``amp_en``) is on while the playback device is
   reserved and started.  It goes off before the codec stops or is shut
   down, so the codec's power-down is not heard, and when the device is
-  closed for the last time, even by a player that was killed.  Between
-  streams the codec's analog side is powered down.  A stream that ends
-  with a final buffer and no stop (``nxplayer``'s) can still pop.
+  closed for the last time, even by a player that was killed.  While
+  ``audio_sel`` carries the modem's audio (a call), the amplifier plays
+  the modem and the driver leaves it on: the codec's power-down is not
+  heard through it, and a stop, which waits for the codec to play every
+  buffer queued, would otherwise cut the call's sound for about half a
+  second.  Between streams the codec's analog side is powered down.  A
+  stream that ends with a final buffer and no stop (``nxplayer``'s) can
+  still pop.
 * A player killed mid-stream leaves ``pcm0`` reserved: it is busy until
   the next restart.
 * The vendor's pin table and macros name the two data lines the other way

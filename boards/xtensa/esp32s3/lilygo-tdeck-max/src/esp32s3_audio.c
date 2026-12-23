@@ -35,7 +35,9 @@
  * codec, set up twice: use one at a time.  The amplifier is switched on
  * while the output is reserved by a player and started, and off before
  * the codec stops or is shut down, so that the codec's power-down is not
- * heard as a pop.  I2S stops in light sleep, so
+ * heard as a pop.  While audio_sel carries the modem's audio (a call) the
+ * amplifier plays the modem, and the codec's power-down does not reach
+ * it: the driver then leaves it on.  I2S stops in light sleep, so
  * the chip stays out of it while either device is reserved.
  ****************************************************************************/
 
@@ -146,11 +148,31 @@ static void tdeck_amp(bool on)
 }
 
 /****************************************************************************
+ * Name: tdeck_amp_codec
+ *
+ * Description:
+ *   Whether the amplifier plays the codec: unless audio_sel carries the
+ *   modem's audio, during a call.  The amplifier is then the call's, held
+ *   on by whoever set the switch, and the codec's power-down is not heard
+ *   through it; switching it off would cut the call's sound for as long as
+ *   the codec takes to stop.  A failed read counts as the codec.
+ *
+ ****************************************************************************/
+
+static bool tdeck_amp_codec(void)
+{
+  bool modem;
+
+  return tdeck_xl9555_read(XL9555_AUDIO_SEL, &modem) < 0 || !modem;
+}
+
+/****************************************************************************
  * Name: tdeck_audio_use
  *
  * Description:
  *   A device was reserved, or is no longer: switch the amplifier for the
- *   output, and keep the chip out of light sleep meanwhile.
+ *   output (on, or off unless it plays the modem), and keep the chip out
+ *   of light sleep meanwhile.
  *
  ****************************************************************************/
 
@@ -161,7 +183,7 @@ static void tdeck_audio_use(FAR struct tdeck_audio_s *priv, bool used)
       return;
     }
 
-  if (priv->amp)
+  if (priv->amp && (used || tdeck_amp_codec()))
     {
       tdeck_amp(used);
     }
@@ -226,7 +248,7 @@ static int tdeck_audio_shutdown(FAR struct audio_lowerhalf_s *dev)
    * its output stage down (see tdeck_audio_stop)
    */
 
-  if (priv->amp && priv->used)
+  if (priv->amp && priv->used && tdeck_amp_codec())
     {
       tdeck_amp(false);
     }
@@ -246,7 +268,10 @@ static int tdeck_audio_shutdown(FAR struct audio_lowerhalf_s *dev)
  *   the end of a sound.  A start after such a stop, still reserved, switches
  *   it on again.  A stream that ends with a final buffer and no stop (as
  *   nxplayer's does) is powered down by the codec's worker before any
- *   wrapper here runs, and can still pop.
+ *   wrapper here runs, and can still pop.  While the amplifier plays the
+ *   modem it stays on: the stop waits until the codec has played every
+ *   buffer queued, about half a second, and the call would not be heard
+ *   meanwhile.
  *
  ****************************************************************************/
 
@@ -271,7 +296,7 @@ static int tdeck_audio_stop(FAR struct audio_lowerhalf_s *dev
   FAR struct tdeck_audio_s *priv =
     container_of(dev->ops, struct tdeck_audio_s, ops);
 
-  if (priv->amp && priv->used)
+  if (priv->amp && priv->used && tdeck_amp_codec())
     {
       tdeck_amp(false);
     }
