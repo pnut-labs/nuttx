@@ -42,8 +42,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <syslog.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/clock.h>
 #include <nuttx/debug.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/kthread.h>
@@ -120,13 +122,21 @@
 #define UC8253_CCSET_FORCED   0x02
 #define UC8253_CCSET_MEASURED 0x00
 
-/* Timeouts, in milliseconds: generous, since a cold panel is slower and
- * the alternative to waiting is a torn image.
+/* Timeouts, in milliseconds by the clock: generous, since a cold panel is
+ * slower and the alternative to waiting is a torn image.  (They were
+ * counted in polls once, each taking a tick or two of 10 ms, not 5 ms:
+ * powering up had 1 to 2 s.)
  */
 
 #define UC8253_BUSY_POLL      5
-#define UC8253_POWER_TIMEOUT  500
+#define UC8253_POWER_TIMEOUT  1000
 #define UC8253_DRAW_TIMEOUT   8000
+
+/* A refresh runs its waveform, most of a second (about 0.7 s partial, 1 to
+ * 3 s full): one the controller says is over sooner never ran.
+ */
+
+#define UC8253_DRAW_MIN       50
 
 #define UC8253_RESET_MS       10    /* At least 10 ms around the pulse */
 
@@ -148,6 +158,7 @@ struct uc8253_dev_s
   bool dropped;                          /* First flush taken as a clear */
   bool stale;                            /* The last refresh failed */
   bool full;                             /* Next refresh a full one */
+  unsigned int failed;                   /* Refreshes failed in a row */
 
   /* panel serialises everything that talks to the controller, for a whole
    * refresh; fblock only protects the frame being drawn and its dirty
@@ -382,26 +393,34 @@ static void uc8253_cmd1(FAR struct uc8253_dev_s *priv, uint8_t cmd,
  * Name: uc8253_busywait
  *
  * Description:
- *   Wait until the controller is no longer busy.
+ *   Wait until the controller is no longer busy, by the clock: a sleep
+ *   lasts whole ticks, often more than asked.
  *
  * Returned Value:
- *   Zero (OK), or -ETIMEDOUT.
+ *   The milliseconds since the wait began, or -ETIMEDOUT.
  *
  ****************************************************************************/
 
 static int uc8253_busywait(FAR struct uc8253_dev_s *priv, int timeout)
 {
+  clock_t start = clock_systime_ticks();
   int waited;
 
   /* The controller takes a moment to say it is busy after a command */
 
   nxsched_usleep(1000);
 
-  for (waited = 0; waited < timeout; waited += UC8253_BUSY_POLL)
+  for (; ; )
     {
+      waited = TICK2MSEC(clock_systime_ticks() - start);
       if (!priv->board->check_busy())
         {
-          return OK;
+          return waited;
+        }
+
+      if (waited >= timeout)
+        {
+          break;
         }
 
       nxsched_usleep(UC8253_BUSY_POLL * 1000);
@@ -643,6 +662,10 @@ static bool uc8253_trim(FAR struct uc8253_dev_s *priv, FAR fb_coord_t *x,
  *   devices sharing it are not locked out.  Called with the bus held;
  *   returns with it held.
  *
+ * Returned Value:
+ *   OK; -ETIMEDOUT when the controller stayed busy, -EIO when it said the
+ *   refresh was over sooner than its waveform could have run.
+ *
  ****************************************************************************/
 
 static int uc8253_draw(FAR struct uc8253_dev_s *priv, bool partial)
@@ -683,6 +706,15 @@ static int uc8253_draw(FAR struct uc8253_dev_s *priv, bool partial)
       uc8253_unlock(priv);
       ret = uc8253_busywait(priv, UC8253_DRAW_TIMEOUT);
       uc8253_lock(priv);
+
+      /* A controller no longer saying it is busy: its refresh cannot be
+       * trusted to have run
+       */
+
+      if (ret >= 0 && ret < UC8253_DRAW_MIN)
+        {
+          ret = -EIO;
+        }
     }
 
 #ifdef CONFIG_LCD_UC8253_PARTIAL
@@ -692,9 +724,60 @@ static int uc8253_draw(FAR struct uc8253_dev_s *priv, bool partial)
     }
 #endif
 
-  uc8253_poweroff(priv);
+  /* After a wait that failed, the voltages off without waiting for a
+   * controller that may never answer again, the bus held: the reset that
+   * follows settles it
+   */
+
+  if (ret < 0)
+    {
+      uc8253_cmd(priv, UC8253_POWER_OFF);
+    }
+  else
+    {
+      uc8253_poweroff(priv);
+    }
+
   uc8253_softreset(priv);
-  return ret;
+  return ret < 0 ? ret : OK;
+}
+
+/****************************************************************************
+ * Name: uc8253_outcome
+ *
+ * Description:
+ *   Note how a refresh went.  After one that failed, the controller is
+ *   reset and set up again before the next refresh: one that stays busy,
+ *   or no longer says it is, may have lost its setup, and only its reset
+ *   line brings it back; the soft reset after each refresh does not.  Its
+ *   RAM goes with the reset, so the next refresh loads both of its frames
+ *   again.  A warning at the 1st, 2nd, 4th, 8th... failure in a row, so
+ *   that one that lasts stays in the log without a line for every
+ *   drawing, and one when a refresh works again.
+ *
+ ****************************************************************************/
+
+static void uc8253_outcome(FAR struct uc8253_dev_s *priv, int ret)
+{
+  if (ret < 0)
+    {
+      priv->failed++;
+      if ((priv->failed & (priv->failed - 1)) == 0)
+        {
+          syslog(LOG_WARNING,
+                 "A panel refresh failed (%d), %u in a row: the panel is "
+                 "reset\n", ret, priv->failed);
+        }
+
+      priv->configured = false;
+    }
+  else if (priv->failed > 0)
+    {
+      syslog(LOG_WARNING,
+             "The panel refreshes again, after %u failed refreshes\n",
+             priv->failed);
+      priv->failed = 0;
+    }
 }
 
 /****************************************************************************
@@ -719,6 +802,7 @@ static int uc8253_clear(FAR struct uc8253_dev_s *priv)
   uc8253_fill(priv, 0xff);
   ret = uc8253_draw(priv, false);
   uc8253_unlock(priv);
+  uc8253_outcome(priv, ret);
 
   if (ret >= 0)
     {
@@ -813,7 +897,9 @@ static int uc8253_update(FAR struct uc8253_dev_s *priv)
           full = priv->full;
           nxmutex_unlock(&priv->fblock);
 
-          if (!full)
+          /* After a failed refresh the next is full as well (stale) */
+
+          if (!full && !priv->stale)
             {
               ret = uc8253_clear(priv);
               if (ret < 0)
@@ -909,6 +995,7 @@ static int uc8253_update(FAR struct uc8253_dev_s *priv)
 
   ret = uc8253_draw(priv, partial);
   uc8253_unlock(priv);
+  uc8253_outcome(priv, ret);
 
   if (ret < 0)
     {
@@ -934,6 +1021,39 @@ static int uc8253_update(FAR struct uc8253_dev_s *priv)
 
 out:
   nxmutex_unlock(&priv->panel);
+  return ret;
+}
+
+/****************************************************************************
+ * Name: uc8253_refresh
+ *
+ * Description:
+ *   Bring the panel up to date.  After a first failure in a row, the
+ *   update is tried once more at once, the controller reset first, so
+ *   that the glass does not stay behind until the next drawing; a panel
+ *   that goes on failing gets one try a drawing, since a try can hold the
+ *   bus it shares for a while.
+ *
+ ****************************************************************************/
+
+static int uc8253_refresh(FAR struct uc8253_dev_s *priv)
+{
+  bool first;
+  int ret;
+
+  ret = uc8253_update(priv);
+  if (ret < 0)
+    {
+      nxmutex_lock(&priv->panel);
+      first = priv->failed == 1;
+      nxmutex_unlock(&priv->panel);
+
+      if (first)
+        {
+          ret = uc8253_update(priv);
+        }
+    }
+
   return ret;
 }
 
@@ -981,7 +1101,7 @@ static int uc8253_thread(int argc, FAR char *argv[])
       nxsched_usleep(CONFIG_LCD_UC8253_ASYNC_DELAY * 1000);
 #endif
 
-      uc8253_update(priv);
+      uc8253_refresh(priv);
     }
 
   return OK;
@@ -1164,7 +1284,7 @@ static int uc8253_redraw(FAR struct lcd_dev_s *dev)
   uc8253_kick(priv);
   return OK;
 #else
-  return uc8253_update(priv);
+  return uc8253_refresh(priv);
 #endif
 }
 

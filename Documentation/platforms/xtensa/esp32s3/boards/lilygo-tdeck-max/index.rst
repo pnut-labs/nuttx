@@ -212,6 +212,16 @@ The UC8253 controller is driven by ``drivers/lcd/uc8253.c`` and seen as
   after it.  When that first refresh is asked to be full, the clear is
   left out: the picture is on the glass about a second sooner, with one
   flash less.
+* A refresh that fails resets the controller with its reset line and
+  sets it up again before the next refresh, which is a full one: a
+  controller that stays busy, or that says a refresh is over sooner than
+  the waveform could have run (50 ms, by the clock), may have lost its
+  setup, and the soft reset after each refresh does not bring it back.
+  Without that, a controller in that state kept the glass on one picture
+  until a restart.  After the first failure in a row the refresh is tried
+  again at once; a panel that goes on failing gets one try a drawing,
+  since a try can hold the shared SPI bus.  Failures (the 1st, 2nd, 4th...
+  in a row) and the refresh that works again are logged as warnings.
 * Powering the panel down (``FBIOSET_POWER``) puts the controller in deep
   sleep; the glass keeps the image.
 * The memory behind the screen is in PSRAM, from the user heap: the
