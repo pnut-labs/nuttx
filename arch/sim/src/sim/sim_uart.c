@@ -25,6 +25,7 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <nuttx/irq.h>
 #include <nuttx/serial/serial.h>
 #include <nuttx/fs/ioctl.h>
 #include <nuttx/serial/uart_ram.h>
@@ -546,10 +547,14 @@ static bool tty_rxflowcontrol(struct uart_dev_s *dev,
 
 static void tty_dmatxavail(struct uart_dev_s *dev)
 {
+  irqstate_t flags = enter_critical_section();
+
   if (uart_txready(dev))
     {
       uart_xmitchars_dma(dev);
     }
+
+  leave_critical_section(flags);
 }
 
 /****************************************************************************
